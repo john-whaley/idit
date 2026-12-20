@@ -110,18 +110,19 @@ test('ATR matches the supplied smoothing choices and follows the current candle'
     assert(average.includes(`ta.${method}(source, length)`));
   }
   assert.match(source, /atr_value = f_atr_average\(ta\.tr\(true\), atr_length\)/);
-  assert.match(source, /plot\(show_atr \? atr_value : na,[^\r\n]+display = display\.data_window\)/);
+  assert.match(source, /atr_display_value = atr_value\[1\]/);
+  assert.match(source, /plot\(show_atr \? atr_display_value : na,[^\r\n]+display = display\.data_window\)/);
   assert.match(source, /atr_offset = input\.int\(2,/);
   assert.match(source, /atr_font_size = input\.string\("Normal",/);
   assert.match(source, /label\.set_xy\(atr_label, bar_index \+ atr_offset, close\)/);
   assert.match(source, /label\.set_size\(atr_label, atr_label_size\)/);
   assert.match(source, /label\.delete\(atr_label\)/);
   assert(!/atr_table/.test(source));
-  assert.match(source, /na\(atr_value\) \? "N\/A"/);
+  assert.match(source, /na\(atr_display_value\) \? "N\/A"/);
   assert.match(source, /atr_bar_range = high - low/);
   const text = source.match(/string atr_text = ([^\r\n]+)/)[1];
-  const render = (atr_value, atr_bar_range) => expression(text, {
-    atr_value, atr_bar_range, na: value => value == null,
+  const render = (atr_display_value, atr_bar_range) => expression(text, {
+    atr_display_value, atr_bar_range, na: value => value == null,
     str: { tostring: value => String(value) }, format: { mintick: 'mintick' },
   });
   assert.equal(render(25, 16), 'atr(25) 16');
@@ -129,7 +130,7 @@ test('ATR matches the supplied smoothing choices and follows the current candle'
   assert(!/atr_length|atr_smoothing/.test(text));
 });
 
-test('falling through several FVGs preserves the next three below, regardless of distance', () => {
+test('falling through several FVGs preserves candidate data independently of drawing distance', () => {
   const fill = source.match(/f_gap_filled\([^\r\n]+\) =>\r?\n\s+(bullish \?[^\r\n]+)/)[1];
   const eligible = source.match(/bool eligible = ([^\r\n]+)/)[1];
   const distance = source.match(/array\.push\(distances, (above \? [^\r\n]+)\)/)[1];
@@ -248,8 +249,62 @@ test('session, numbering and per-frame drawings fit shared object limits', () =>
   assert(maxLines < 500);
   assert.match(source, /while array\.size\(ictSessionHistory\) > keepSessionBoxes/);
   for (const name of ['asiaSessionBox', 'londonSessionBox', 'newYorkSessionBox']) {
-    assert.match(source, new RegExp(`f_keepSessionBox\\(${name}\\)`));
+    assert.match(source, new RegExp(`f_keepSessionBox\\(${name},`));
   }
+});
+
+test('distance window commits only confirmed chart ATR and includes exact boundaries', () => {
+  assert.match(source, /^atr_value = f_atr_average\(ta\.tr\(true\), atr_length\)/m);
+  assert.match(source, /Range chart TF: " \+ timeframe\.period/);
+  assert.match(source, /str\.tostring\(range_radius \/ range_atr_multiple, format\.mintick\)/);
+  assert.match(source, /range_filter_enabled = input\.bool\(true,/);
+  assert.match(source, /range_atr_multiple = input\.float\(15\.0,/);
+  assert.match(source, /if barstate\.isconfirmed\r?\n    range_price := close\r?\n    range_radius := atr_value \* range_atr_multiple/);
+  assert.equal((source.match(/range_price :=/g) ?? []).length, 1);
+  assert.equal((source.match(/range_radius :=/g) ?? []).length, 1);
+  const formula = source.match(/f_range_allowed\([^\r\n]+\) =>\r?\n\s+([^\r\n]+)/)[1];
+  const allowed = (top, bottom, overrides = {}) => expression(formula, {
+    top, bottom, range_filter_enabled: true, range_radius: 150,
+    range_upper: 1150, range_lower: 850, na: value => value == null, ...overrides,
+  });
+  assert(allowed(1200, 1150));
+  assert(!allowed(1200, 1150.01));
+  assert(allowed(850, 800));
+  assert(!allowed(849.99, 800));
+  assert(allowed(1400, 600));
+  assert(allowed(1150, 1150));
+  assert(!allowed(1150.01, 1150.01));
+  assert(allowed(850, 850));
+  assert(!allowed(849.99, 849.99));
+  assert(allowed(9999, 9998, { range_filter_enabled: false }));
+  assert(allowed(9999, 9998, { range_radius: null }));
+  let committed = { close: 1000, atr: 10 };
+  for (const tick of [{ close: 1500, atr: 20, confirmed: false }, { close: 1100, atr: 12, confirmed: true }]) {
+    if (tick.confirmed) committed = { close: tick.close, atr: tick.atr };
+    assert.equal(committed.close + committed.atr * 15, tick.confirmed ? 1280 : 1150);
+  }
+});
+
+test('range culling covers overlays before selection without deleting FVG state', () => {
+  assert.match(source, /if eligible and f_range_allowed\(gap\.top, gap\.bottom\)/);
+  assert.match(source, /if not filled and f_range_allowed\(gap\.top, gap\.bottom\)/);
+  assert.match(source, /if f_range_allowed\(zone\.top, zone\.bottom\) and \(na\(nearestDistance\)/);
+  assert.match(source, /bool drawn = showLevel and f_range_level_allowed\(price\)/);
+  assert.match(source, /f_drawKeyLevel\([^\r\n]+\) =>\r?\n    if f_range_level_allowed\(price\)/);
+  assert.match(source, /f_keyLevelNear\([^\r\n]+\) =>\r?\n    f_range_level_allowed\(price\)/);
+  assert.match(source, /float mapPrice = range_price/);
+  assert.match(source, /float mapAtrLimit = range_radius/);
+  assert(!/atrLimit \* 1\.7/.test(source));
+  assert.match(source, /bool candle_visible = f_range_allowed\(h, l\)/);
+  assert.match(source, /color = candle_visible \? wick_color : na/);
+  assert.match(source, /box\.set_bgcolor\(area, visible \? color\.new\(baseColor, 82\) : na\)/);
+  assert.match(source, /box\.set_bgcolor\(area, visible \? color\.new\(baseColor, 86\) : na\)/);
+  assert.match(source, /array\.shift\(ictSessionColors\)/);
+  assert.match(source, /if not f_range_allowed\(math\.max\(divergence\.leftPrice/);
+  const stateHelpers = source.match(/f_update_gap_queue\([^\r\n]+\) =>([\s\S]*?)\/\/ Rank both/)[1];
+  assert(!/f_range_allowed|range_radius/.test(stateHelpers));
+  const gates = source.match(/f_range_allowed\([^\r\n]+\) =>([\s\S]*?)plot\(show_atr/)[1];
+  assert(!/array\.(remove|shift|clear)|box\.delete/.test(gates));
 });
 
 test('right module index bounds and future-coordinate guard cover allowed sizes', () => {

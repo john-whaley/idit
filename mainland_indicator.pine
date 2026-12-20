@@ -18,6 +18,7 @@ enum Ema20Line
 
 group_ema = "Left Chart EMA"
 group_atr = "ATR"
+group_range = "ATR Drawing Range"
 group_glow = "Left Chart Glow Candles"
 group_number = "Left Chart Numbering"
 group_reset = "Numbering Reset Time"
@@ -62,13 +63,31 @@ f_atr_average(float source, int length) =>
         => ta.wma(source, length)
 
 atr_value = f_atr_average(ta.tr(true), atr_length)
+atr_display_value = atr_value[1]
 atr_bar_range = high - low
-plot(show_atr ? atr_value : na, title = "ATR", color = atr_color, display = display.data_window)
+range_filter_enabled = input.bool(true, "Hide distant drawings", group = group_range)
+range_atr_multiple = input.float(15.0, "ATR distance multiplier", minval = 0.1, step = 0.5, group = group_range)
+// Only commit the distance window at chart-bar close, independently of ATR UI.
+var float range_price = na
+var float range_radius = na
+if barstate.isconfirmed
+    range_price := close
+    range_radius := atr_value * range_atr_multiple
+range_upper = range_price + range_radius
+range_lower = range_price - range_radius
+
+f_range_allowed(float top, float bottom) =>
+    not range_filter_enabled or na(range_radius) or (not na(top) and not na(bottom) and bottom <= range_upper and top >= range_lower)
+
+f_range_level_allowed(float price) =>
+    f_range_allowed(price, price)
+
+plot(show_atr ? atr_display_value : na, title = "ATR", color = atr_color, display = display.data_window)
 atr_label_size = atr_font_size == "Huge" ? size.huge : atr_font_size == "Large" ? size.large : atr_font_size == "Small" ? size.small : size.normal
 var label atr_label = na
 if barstate.islast
     if show_atr
-        string atr_text = "atr(" + (na(atr_value) ? "N/A" : str.tostring(atr_value, format.mintick)) + ") " + str.tostring(atr_bar_range, format.mintick)
+        string atr_text = "atr(" + (na(atr_display_value) ? "N/A" : str.tostring(atr_display_value, format.mintick)) + ") " + str.tostring(atr_bar_range, format.mintick)
         if na(atr_label)
             atr_label := label.new(bar_index + atr_offset, close, atr_text, xloc = xloc.bar_index, yloc = yloc.price, style = label.style_label_left, color = color.new(chart.bg_color, 10), textcolor = atr_color, size = atr_label_size)
         label.set_xy(atr_label, bar_index + atr_offset, close)
@@ -346,19 +365,20 @@ f_draw_module(string tf, int first_x, bool draw_left_divider, array<float> os, a
                 panel_low := math.min(panel_low, array.get(ls, i))
 
         float pad = math.max((panel_high - panel_low) * 0.08, syminfo.mintick * 10)
-        float top = panel_high + pad
-        float bottom = panel_low - pad
+        bool panel_visible = f_range_allowed(panel_high, panel_low)
+        float top = range_filter_enabled and not na(range_radius) ? math.min(panel_high + pad, range_upper) : panel_high + pad
+        float bottom = range_filter_enabled and not na(range_radius) ? math.max(panel_low - pad, range_lower) : panel_low - pad
 
-        if show_module_dividers and draw_left_divider
+        if show_module_dividers and draw_left_divider and panel_visible
             int divider_x = first_x - math.max(1, int(math.round(module_gap / 2.0)))
             line module_divider = line.new(divider_x, top, divider_x, bottom, xloc = xloc.bar_index, color = color.black, style = line.style_solid, width = 1)
             array.push(mtf_lines, module_divider)
 
-        if show_background
+        if show_background and panel_visible
             box area = box.new(first_x - step, top, last_x + step, bottom, xloc = xloc.bar_index, border_color = color.new(background_color, 100), bgcolor = background_color)
             array.push(mtf_boxes, area)
 
-        if show_auto_note
+        if show_auto_note and panel_visible
             label tf_label = label.new(first_x, top, "HTF: " + f_tf_name(tf), xloc = xloc.bar_index, style = label.style_label_down, color = color.new(color.white, 100), textcolor = right_label_color, size = size.small)
             array.push(mtf_labels, tf_label)
 
@@ -380,7 +400,7 @@ f_draw_module(string tf, int first_x, bool draw_left_divider, array<float> os, a
                             filled := f_update_gap(gap, bullish, array.get(hs, newer - 1), array.get(ls, newer - 1), array.get(cs, newer - 1))
                             if filled
                                 break
-                    if not filled
+                    if not filled and f_range_allowed(gap.top, gap.bottom)
                         int gap_left = first_x + (total - 3 - f) * step - half_left
                         box gap_box = box.new(gap_left, gap.top, last_x, gap.bottom, xloc = xloc.bar_index, bgcolor = na, border_color = right_fvg_border_color)
                         array.push(mtf_boxes, gap_box)
@@ -402,13 +422,14 @@ f_draw_module(string tf, int first_x, bool draw_left_divider, array<float> os, a
                 body_top += syminfo.mintick
                 body_bottom -= syminfo.mintick
 
-            line wick = line.new(x_mid, h, x_mid, l, xloc = xloc.bar_index, color = wick_color, width = 1)
+            bool candle_visible = f_range_allowed(h, l)
+            line wick = line.new(x_mid, h, x_mid, l, xloc = xloc.bar_index, color = candle_visible ? wick_color : na, width = 1)
             array.push(mtf_lines, wick)
             if candle_width <= 1
-                line body_line = line.new(x_mid, body_top, x_mid, body_bottom, xloc = xloc.bar_index, color = bull ? bull_body : bear_body, width = 3)
+                line body_line = line.new(x_mid, body_top, x_mid, body_bottom, xloc = xloc.bar_index, color = candle_visible ? (bull ? bull_body : bear_body) : na, width = 3)
                 array.push(mtf_lines, body_line)
             else
-                box body = box.new(x_left, body_top, x_right, body_bottom, xloc = xloc.bar_index, border_color = bull ? bull_body_border : bear_body_border, bgcolor = bull ? bull_body : bear_body)
+                box body = box.new(x_left, body_top, x_right, body_bottom, xloc = xloc.bar_index, border_color = candle_visible ? (bull ? bull_body_border : bear_body_border) : na, bgcolor = candle_visible ? (bull ? bull_body : bear_body) : na)
                 array.push(mtf_boxes, body)
 
         next_x := last_x + module_gap
@@ -499,7 +520,7 @@ f_draw_nearest_gaps(array<MainlandGap> gaps, array<color> borders, bool above, i
         for i = 0 to array.size(gaps) - 1
             MainlandGap gap = array.get(gaps, i)
             bool eligible = above ? gap.bottom > close : gap.top < close
-            if eligible
+            if eligible and f_range_allowed(gap.top, gap.bottom)
                 array.push(eligible_indices, i)
                 array.push(distances, above ? gap.bottom - close : close - gap.top)
     array<int> sorted_indices = array.sort_indices(distances, order.ascending)
@@ -541,14 +562,16 @@ if barstate.islast
             int below_count = 0
             float nearest_below = na
             for gap in candidates
-                if gap.bottom > close
+                if gap.bottom > close and f_range_allowed(gap.top, gap.bottom)
                     above_count += 1
-                else if gap.top < close
+                else if gap.top < close and f_range_allowed(gap.top, gap.bottom)
                     below_count += 1
                     nearest_below := na(nearest_below) ? gap.top : math.max(nearest_below, gap.top)
             string diagnostic_text = "FVG pool limit / direction: " + str.tostring(fvg_candidates_per_side)
+            diagnostic_text += "\nRange chart TF: " + timeframe.period + " | Confirmed ATR: " + (na(range_radius) ? "N/A" : str.tostring(range_radius / range_atr_multiple, format.mintick))
+            diagnostic_text += "\nATR x " + str.tostring(range_atr_multiple) + (range_filter_enabled ? " ON" : " OFF") + " | Lower: " + str.tostring(range_lower, format.mintick) + " | Upper: " + str.tostring(range_upper, format.mintick)
             diagnostic_text += "\nBull: " + str.tostring(array.size(bull_gaps)) + (show_bullish_fvg ? " ON" : " OFF") + " | Bear: " + str.tostring(array.size(bear_gaps)) + (show_bearish_fvg ? " ON" : " OFF")
-            diagnostic_text += "\nEligible above: " + str.tostring(above_count) + " | Below: " + str.tostring(below_count)
+            diagnostic_text += "\nEligible in range above: " + str.tostring(above_count) + " | Below: " + str.tostring(below_count)
             diagnostic_text += "\nSelected above: " + str.tostring(math.min(above_count, fvg_visible_per_side)) + " | Below: " + str.tostring(math.min(below_count, fvg_visible_per_side))
             diagnostic_text += "\nNearest below: " + (na(nearest_below) ? "N/A" : str.tostring(nearest_below, format.mintick))
             table.cell(fvg_diagnostics, 0, 0, diagnostic_text, text_color = chart.fg_color, bgcolor = color.new(chart.bg_color, 10), text_size = size.small, text_halign = text.align_left)
@@ -712,16 +735,19 @@ barcolor(show_glow and glow_up ? glow_bull_color : show_glow and glow_down ? glo
 // Each ICT session is boxed from its developing high to low. Text is embedded
 // in the box so it remains centered as the range expands.
 var array<box> ictSessionHistory = array.new_box()
-f_keepSessionBox(box area) =>
+var array<color> ictSessionColors = array.new_color()
+f_keepSessionBox(box area, color baseColor) =>
     array.push(ictSessionHistory, area)
+    array.push(ictSessionColors, baseColor)
     while array.size(ictSessionHistory) > keepSessionBoxes
         box.delete(array.shift(ictSessionHistory))
+        array.shift(ictSessionColors)
     array.size(ictSessionHistory)
 
 var box asiaSessionBox = na
 if inAsiaSession and not inAsiaSession[1]
     asiaSessionBox := box.new(bar_index, high, bar_index + 1, low, border_color = na, bgcolor = color.new(asiaSessionColor, 82), text = showSessionText ? "𝗔𝘀𝗶𝗮" : "", text_color = color.new(asiaSessionColor, 35), text_size = size.huge, text_halign = text.align_center, text_valign = text.align_center)
-    f_keepSessionBox(asiaSessionBox)
+    f_keepSessionBox(asiaSessionBox, asiaSessionColor)
 else if inAsiaSession and not na(asiaSessionBox)
     box.set_right(asiaSessionBox, bar_index + 1)
     box.set_top(asiaSessionBox, math.max(box.get_top(asiaSessionBox), high))
@@ -730,7 +756,7 @@ else if inAsiaSession and not na(asiaSessionBox)
 var box londonSessionBox = na
 if inLondonSession and not inLondonSession[1]
     londonSessionBox := box.new(bar_index, high, bar_index + 1, low, border_color = na, bgcolor = color.new(londonSessionColor, 82), text = showSessionText ? "𝗟𝗼𝗻𝗱𝗼𝗻" : "", text_color = color.new(londonSessionColor, 35), text_size = size.huge, text_halign = text.align_center, text_valign = text.align_center)
-    f_keepSessionBox(londonSessionBox)
+    f_keepSessionBox(londonSessionBox, londonSessionColor)
 else if inLondonSession and not na(londonSessionBox)
     box.set_right(londonSessionBox, bar_index + 1)
     box.set_top(londonSessionBox, math.max(box.get_top(londonSessionBox), high))
@@ -739,7 +765,7 @@ else if inLondonSession and not na(londonSessionBox)
 var box newYorkSessionBox = na
 if inNewYorkSession and not inNewYorkSession[1]
     newYorkSessionBox := box.new(bar_index, high, bar_index + 1, low, border_color = na, bgcolor = color.new(newYorkSessionColor, 82), text = showSessionText ? "𝗡𝗲𝘄 𝗬𝗼𝗿𝗸" : "", text_color = color.new(newYorkSessionColor, 35), text_size = size.huge, text_halign = text.align_center, text_valign = text.align_center)
-    f_keepSessionBox(newYorkSessionBox)
+    f_keepSessionBox(newYorkSessionBox, newYorkSessionColor)
 else if inNewYorkSession and not na(newYorkSessionBox)
     box.set_right(newYorkSessionBox, bar_index + 1)
     box.set_top(newYorkSessionBox, math.max(box.get_top(newYorkSessionBox), high))
@@ -1048,7 +1074,7 @@ f_nearestFvg(array<fvg> zones, float rankingClose) =>
     float nearestDistance = na
     for zone in zones
         float distance = f_fvgDistance(zone, rankingClose)
-        if na(nearestDistance) or distance < nearestDistance
+        if f_range_allowed(zone.top, zone.bottom) and (na(nearestDistance) or distance < nearestDistance)
             nearest := zone
             nearestDistance := distance
     nearest
@@ -1072,8 +1098,10 @@ f_clearDrawings() =>
     array.size(drawnBoxes)
 
 f_drawFvg(fvg zone, color zoneColor, int transparency, string zoneText, bool fillBackground, int layer) =>
-    box drawn = box.new(zone.leftTime, zone.top, time_close, zone.bottom, xloc = xloc.bar_time, border_color = zoneColor, border_width = (zoneText == "1H" or zoneText == "4H") ? 1 : f_fvgLayerBorderWidth(layer), border_style = f_fvgLayerBorderStyle(layer), bgcolor = fillBackground ? color.new(zoneColor, transparency) : na, text = zone.top - zone.bottom >= fvgTextMinimumHeight ? zoneText : "", text_color = zoneColor, text_size = f_fvgLayerTextSize(layer), text_halign = text.align_right, text_valign = text.align_center)
-    array.push(drawnBoxes, drawn)
+    box drawn = na
+    if f_range_allowed(zone.top, zone.bottom)
+        drawn := box.new(zone.leftTime, zone.top, time_close, zone.bottom, xloc = xloc.bar_time, border_color = zoneColor, border_width = (zoneText == "1H" or zoneText == "4H") ? 1 : f_fvgLayerBorderWidth(layer), border_style = f_fvgLayerBorderStyle(layer), bgcolor = fillBackground ? color.new(zoneColor, transparency) : na, text = zone.top - zone.bottom >= fvgTextMinimumHeight ? zoneText : "", text_color = zoneColor, text_size = f_fvgLayerTextSize(layer), text_halign = text.align_right, text_valign = text.align_center)
+        array.push(drawnBoxes, drawn)
     drawn
 
 // Each source keeps a FIFO window twice its visible capacity. The current
@@ -1095,6 +1123,8 @@ f_drawNearestFvgs(array<fvg> bullZones, array<fvg> bearZones, int transparency, 
         array<fvg> zones = group == 0 and show_bullish_fvg ? bullZones : group == 1 and show_bearish_fvg ? bearZones : array.new<fvg>()
         bool bullish = group == 0
         for zone in zones
+            if not f_range_allowed(zone.top, zone.bottom)
+                continue
             float distance = f_fvgDistance(zone, rankingClose)
 
             if not bullish
@@ -1201,10 +1231,8 @@ else
       ta.atr(14)[1], high[1], low[1], time[1]],
      lookahead = barmerge.lookahead_on)
 
-// How far is "too far" is set by the chart's horizon, not by the level's origin.
-// A 4H chart works in days to weeks, so it measures against the weekly ATR; every
-// intraday chart stays on the daily one. Both share the same 1.7 multiplier.
-float mapAtrLimit = is4H or is1D ? weeklyAtr14 : dailyAtr14
+// Every source shares the chart's last confirmed ATR distance window.
+float mapAtrLimit = range_radius
 
 [tf1mHighRaw, tf1mHighTimeRaw, tf1mLowRaw, tf1mLowTimeRaw,
  tf1mBullTopRaw, tf1mBullBottomRaw, tf1mBullTimeRaw,
@@ -1267,7 +1295,7 @@ method update(map_swing s, swing_time_cache timeCache, float highRaw, int highTi
 // end of the segment, so the record of the sweep stays readable and stays out of
 // the way of the level that replaced it.
 f_drawLiquidityLevel(string levelText, bool showLevel, bool active, float price, int leftTime, int sweptTime, color levelColor, bool tagAtEnd = false) =>
-    bool drawn = showLevel and not na(price) and not na(leftTime) and (active or not na(sweptTime))
+    bool drawn = showLevel and f_range_level_allowed(price) and not na(price) and not na(leftTime) and (active or not na(sweptTime))
     if drawn
         int rightTime = active ? time_close : sweptTime
         bool rightTag = active or tagAtEnd
@@ -1343,14 +1371,14 @@ if use5mPda
         pda5Swing.update(pda5SwingTime, tf5PivotHighRaw, tf5PivotHighTimeRaw, tf5PivotLowRaw, tf5PivotLowTimeRaw)
 
 f_mapCandidateAllowed(float distance, float atrLimit) =>
-    not na(atrLimit) and distance <= atrLimit * 1.7
+    not range_filter_enabled or na(atrLimit) or distance <= atrLimit
 
 f_samePrice(float first, float second) =>
     not na(first) and not na(second) and math.abs(first - second) <= syminfo.mintick * 0.5
 
 // Confirmed-close ranking, so realtime ticks cannot flicker a level on and off.
 f_keyLevelNear(float price) =>
-    f_mapCandidateAllowed(math.abs(price - nz(close[1], close)), dailyAtr14)
+    f_range_level_allowed(price)
 
 f_hasHigherDuplicateSwing(array<map_swing> swingCandidates, int sourceIndex, bool upper, bool dailyKeyActive, float dailyKeyPrice) =>
     map_swing candidate = array.get(swingCandidates, sourceIndex)
@@ -1443,8 +1471,8 @@ int keyLevelRightTime = time_close
 color keyLevelColor = color.new(neutralColor, 10)
 
 // NMO is the open of the first bar of the New York calendar day. It runs from
-// midnight to the New York close and is gone for the rest of the evening. It is
-// not distance-filtered like PDH/PDL: the line is a fixed reference for the day.
+// midnight to the New York close and is gone for the rest of the evening.
+// Its drawing, like the other key levels, obeys the shared ATR window.
 var float nmoPrice = na
 var int nmoTime = na
 if isNewYorkDay
@@ -1454,8 +1482,9 @@ int nyMinute = hour(time, ictTimeZone) * 60 + minute(time, ictTimeZone)
 bool showNmoHere = showNmo and showKeyLevelsHere and nyMinute < 16 * 60
 
 f_drawKeyLevel(int leftTime, float price, string levelText, color labelColor) =>
-    array.push(drawnLines, line.new(leftTime, price, keyLevelRightTime, price, xloc = xloc.bar_time, color = keyLevelColor, width = 1, style = line.style_dotted))
-    array.push(drawnLabels, label.new(keyLevelRightTime, price, levelText, xloc = xloc.bar_time, yloc = yloc.price, style = label.style_label_left, color = labelColor, textcolor = color.white, size = size.small))
+    if f_range_level_allowed(price)
+        array.push(drawnLines, line.new(leftTime, price, keyLevelRightTime, price, xloc = xloc.bar_time, color = keyLevelColor, width = 1, style = line.style_dotted))
+        array.push(drawnLabels, label.new(keyLevelRightTime, price, levelText, xloc = xloc.bar_time, yloc = yloc.price, style = label.style_label_left, color = labelColor, textcolor = color.white, size = size.small))
     price
 
 // Build the range in the electronic session feed, so neither the chart's
@@ -1875,6 +1904,23 @@ f_collectCvdDivergence(pricePivotHigh, validCvdWindow ? cvdPivotHigh : na, false
 if barstate.islast
     f_clearDrawings()
 
+    // Persistent areas retain their state and regain their colors when in range.
+    if array.size(ictSessionHistory) > 0
+        for i = 0 to array.size(ictSessionHistory) - 1
+            box area = array.get(ictSessionHistory, i)
+            color baseColor = array.get(ictSessionColors, i)
+            bool visible = f_range_allowed(box.get_top(area), box.get_bottom(area))
+            box.set_bgcolor(area, visible ? color.new(baseColor, 82) : na)
+            box.set_text_color(area, visible ? color.new(baseColor, 35) : na)
+    for side = 0 to 1
+        box area = side == 0 ? upperMoonBox : lowerMoonBox
+        if not na(area)
+            color baseColor = side == 0 ? bullColor : bearColor
+            bool visible = f_range_allowed(box.get_top(area), box.get_bottom(area))
+            box.set_bgcolor(area, visible ? color.new(baseColor, 86) : na)
+            box.set_border_color(area, visible ? color.new(baseColor, 86) : na)
+            box.set_text_color(area, visible ? baseColor : na)
+
     showPreviousDayHighByPriority := true
     showPreviousDayLowByPriority := true
     showPreviousWeekHighByPriority := true
@@ -1893,8 +1939,8 @@ if barstate.islast
                         array.push(pda5Borders, pda5Color)
             f_draw_nearest_gaps(pda5Candidates, pda5Borders, true, 1, "5m FVG")
             f_draw_nearest_gaps(pda5Candidates, pda5Borders, false, 1, "5m FVG")
-        pda5Swing.drawHigh(showStructureMap and f_mapCandidateAllowed(math.abs(pda5Swing.highPrice - close), mapAtrLimit), pda5Color)
-        pda5Swing.drawLow(showStructureMap and f_mapCandidateAllowed(math.abs(pda5Swing.lowPrice - close), mapAtrLimit), pda5Color)
+        pda5Swing.drawHigh(showStructureMap and f_range_level_allowed(pda5Swing.highPrice), pda5Color)
+        pda5Swing.drawLow(showStructureMap and f_range_level_allowed(pda5Swing.lowPrice), pda5Color)
 
     bool drawOvernightHigh = showOvernightHere and not na(overnightHighTime)
     bool drawOvernightLow = showOvernightHere and not na(overnightLowTime)
@@ -1905,7 +1951,7 @@ if barstate.islast
         f_drawNearestFvgs(monthlyBullFvgs, monthlyBearFvgs, secondHigherFvgTransparency, "1M", 1, false, 2, bearColor, bullColor)
 
     if useUnifiedMap
-        float mapPrice = nz(close[1], close)
+        float mapPrice = range_price
         array<fvg> upperFvgCandidates = array.from(
              show_bearish_fvg and useFvgLadder and mapFvgStart <= 0 ? f_nearestFvg(fifteenBearFvgs, mapPrice) : na,
              show_bearish_fvg and useFvgLadder and mapFvgStart <= 1 ? f_nearestFvg(htfBearFvgs, mapPrice) : na,
@@ -1979,6 +2025,8 @@ if barstate.islast
         f_drawSessionLevel("London SL", false, londonSessionLevels.lowPrice, londonSessionLevels.lowTime, londonSessionLevels.lowSweptTime, londonSessionColor)
 
     for divergence in cvdDivergences
+        if not f_range_allowed(math.max(divergence.leftPrice, divergence.rightPrice), math.min(divergence.leftPrice, divergence.rightPrice))
+            continue
         color divergenceColor = divergence.bullish ? bullColor : bearColor
         int midTime = int(math.avg(divergence.leftTime, divergence.rightTime))
         float labelPrice = divergence.bullish ? math.min(divergence.leftPrice, divergence.rightPrice) : math.max(divergence.leftPrice, divergence.rightPrice)
