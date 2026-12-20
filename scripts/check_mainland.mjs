@@ -157,14 +157,57 @@ test('falling through several FVGs preserves candidate data independently of dra
   assert(!/f_mapCandidateAllowed|atrLimit|fvg_lookback|500/.test(renderer));
 });
 
-test('optional diagnostics report actual native pool settings, eligible counts and below price', () => {
-  assert.match(source, /show_fvg_diagnostics = input\.bool\(false,/);
-  assert.match(source, /fvg_diagnostics = table\.new\(position\.bottom_left, 1, 1\)/);
-  for (const token of ['str.tostring(fvg_candidates_per_side)', 'str.tostring(above_count)',
-    'str.tostring(below_count)', 'str.tostring(nearest_below, format.mintick)']) {
-    assert(source.includes(token));
-  }
+test('FVG diagnostics have been removed', () => {
+  assert(!/show_fvg_diagnostics|fvg_diagnostics|diagnostic_text/.test(source));
   assert(!/fvg_lookback_bars/.test(source));
+});
+
+test('only the nearest native FVG with a strict close beyond the far edge inverts', () => {
+  const beyond = source.match(/bool closed_beyond = ([^\r\n]+)/)[1];
+  const onSide = source.match(/bool on_side = ([^\r\n]+)/)[1];
+  const gap = { top: 110, bottom: 100 };
+  for (const [bullish, close, expected] of [
+    [true, 99, true], [true, 100, false], [true, 105, false],
+    [false, 111, true], [false, 110, false], [false, 105, false],
+  ]) assert.equal(expression(beyond, { gap, bullish, close }), expected);
+  // Partial-close shrink may leave a zone exactly on the previous close.
+  assert(expression(onSide, { gap, bullish: true, prior_price: 110 }));
+  assert(expression(onSide, { gap, bullish: false, prior_price: 100 }));
+  assert.match(source, /if show_ifvg and is_nearest and closed_beyond/);
+  assert.match(source, /bool is_nearest = not na\(inversion_source\) and gap\.left_time == inversion_source\.left_time/);
+  assert.match(source, /if barstate\.isconfirmed\r?\n    f_update_gap_queue\(bull_gaps, true\)/);
+  assert.match(source, /bullish \? fvg_bull_border : fvg_bear_border, bar_index/);
+  assert.match(source, /while array\.size\(inversion_gaps\) > 40/);
+});
+
+test('IFVG first subsequent touch freezes its endpoint and expires three closed bars later', () => {
+  const touched = source.match(/bool retouched = ([^\r\n]+)/)[1];
+  const gap = { top: 110, bottom: 100, created_bar: 10 };
+  const touch = (bar_index, high, low) => expression(touched, { bar_index, high, low, gap });
+  assert(!touch(10, 120, 90));
+  assert(!touch(11, 99, 90));
+  assert(!touch(11, 120, 111));
+  assert(touch(11, 100, 90));
+  assert(touch(11, 120, 110));
+  const expires = source.match(/if (barstate\.isconfirmed and \(bar_index - gap\.created_bar[^\r\n]+)/)[1];
+  const expired = (bar_index, confirmed, touch_bar, created_bar = 10) => expression(expires, {
+    bar_index, barstate: { isconfirmed: confirmed }, gap: { touch_bar, created_bar }, na: value => value == null,
+  });
+  assert(!expired(21, true, null));
+  assert(!expired(22, false, null));
+  assert(expired(22, true, null));
+  assert(expired(22, true, 21));
+  assert(expired(100, true, null));
+  assert(!expired(13, true, 11));
+  assert(!expired(14, false, 11));
+  assert(expired(14, true, 11));
+  assert.match(source, /if na\(gap\.touch_bar\) and retouched\r?\n            gap\.touch_bar := bar_index\r?\n            gap\.stop_time := time_close/);
+  assert.match(source, /na\(gap\.stop_time\) \? time_close : gap\.stop_time/);
+  assert.match(source, /array\.push\(inversion_drawings, area\)/);
+  assert.match(source, /bgcolor = color\.new\(gap\.zone_color, ifvg_fill_transparency\), text = "IFVG"/);
+  const draw = source.match(/if show_ifvg\r?\n        for gap in inversion_gaps([\s\S]*?)\r?\n    if show_fvg/)[1];
+  assert.match(draw, /f_range_allowed\(gap\.top, gap\.bottom\)/);
+  assert(!/fvg_visible_per_side/.test(draw));
 });
 
 test('EMA220 defaults hidden and previous-week levels default enabled', () => {
@@ -241,7 +284,7 @@ test('session, numbering and per-frame drawings fit shared object limits', () =>
   assert.equal(sessionMax, 120);
   assert(numberMax <= 400);
   // Four modules: bodies + gaps + backgrounds. Add native/map gaps and Moonlight.
-  const maxBoxes = sessionMax + 4 * (20 + 17 + 1) + 10 + 6 + 2 + 2;
+  const maxBoxes = sessionMax + 4 * (20 + 17 + 1) + 10 + 6 + 2 + 2 + 40;
   const maxLabels = numberMax + 6 + 8 + 7 + 4 + 12 + 3;
   const maxLines = 4 * 20 * 2 + 4 + 8 + 7 + 4 + 12 + 8 + 2;
   assert(maxBoxes < 500);
@@ -255,8 +298,6 @@ test('session, numbering and per-frame drawings fit shared object limits', () =>
 
 test('distance window commits only confirmed chart ATR and includes exact boundaries', () => {
   assert.match(source, /^atr_value = f_atr_average\(ta\.tr\(true\), atr_length\)/m);
-  assert.match(source, /Range chart TF: " \+ timeframe\.period/);
-  assert.match(source, /str\.tostring\(range_radius \/ range_atr_multiple, format\.mintick\)/);
   assert.match(source, /range_filter_enabled = input\.bool\(true,/);
   assert.match(source, /range_atr_multiple = input\.float\(15\.0,/);
   assert.match(source, /if barstate\.isconfirmed\r?\n    range_price := close\r?\n    range_radius := atr_value \* range_atr_multiple/);

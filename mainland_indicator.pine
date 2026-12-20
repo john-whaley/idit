@@ -206,7 +206,8 @@ show_bullish_fvg = input.bool(true, "Show bullish FVG", group = group_fvg_detect
 show_bearish_fvg = input.bool(true, "Show bearish FVG", group = group_fvg_detection)
 fvg_visible_per_side = input.int(3, "Visible FVGs above / below price", minval = 1, maxval = 5, group = group_fvg_manage)
 fvg_candidates_per_side = input.int(100, "Recent FVG candidates per direction", minval = 1, maxval = 100, group = group_fvg_manage)
-show_fvg_diagnostics = input.bool(false, "Show FVG diagnostics", group = group_fvg_manage)
+show_ifvg = input.bool(true, "Show inversion FVG", group = group_fvg_manage)
+ifvg_fill_transparency = input.int(75, "IFVG fill transparency", minval = 0, maxval = 100, group = group_fvg_style)
 
 fvg_bull_border = input.color(color.new(#f23645, 0), "Bullish border", group = group_fvg_style)
 fvg_bear_border = input.color(color.new(#2962ff, 0), "Bearish border", group = group_fvg_style)
@@ -489,12 +490,43 @@ bool right_layout_fits = layout_right_edge + (show_background ? candle_width + c
 var array<MainlandGap> bull_gaps = array.new<MainlandGap>()
 var array<MainlandGap> bear_gaps = array.new<MainlandGap>()
 var array<box> native_fvg_drawings = array.new_box()
-var table fvg_diagnostics = table.new(position.bottom_left, 1, 1)
+type MainlandInversion
+    int left_time
+    float top
+    float bottom
+    color zone_color
+    int created_bar
+    int touch_bar = na
+    int stop_time = na
+
+var array<MainlandInversion> inversion_gaps = array.new<MainlandInversion>()
+var array<box> inversion_drawings = array.new_box()
+
+// Only the nearest pre-break zone on each side is eligible for inversion.
+f_nearest_inversion_source(array<MainlandGap> gaps, bool bullish) =>
+    MainlandGap nearest = na
+    float nearest_distance = na
+    float prior_price = close[1]
+    for gap in gaps
+        bool on_side = bullish ? gap.top <= prior_price : gap.bottom >= prior_price
+        float distance = bullish ? prior_price - gap.top : gap.bottom - prior_price
+        if on_side and f_range_allowed(gap.top, gap.bottom) and (na(nearest_distance) or distance < nearest_distance)
+            nearest := gap
+            nearest_distance := distance
+    nearest
 
 f_update_gap_queue(array<MainlandGap> gaps, bool bullish) =>
+    MainlandGap inversion_source = f_nearest_inversion_source(gaps, bullish)
     if array.size(gaps) > 0
         for i = array.size(gaps) - 1 to 0
-            if f_update_gap(array.get(gaps, i), bullish, high, low, close)
+            MainlandGap gap = array.get(gaps, i)
+            bool closed_beyond = bullish ? close < gap.bottom : close > gap.top
+            bool is_nearest = not na(inversion_source) and gap.left_time == inversion_source.left_time
+            if f_update_gap(gap, bullish, high, low, close)
+                if show_ifvg and is_nearest and closed_beyond
+                    array.push(inversion_gaps, MainlandInversion.new(gap.left_time, gap.top, gap.bottom, bullish ? fvg_bull_border : fvg_bear_border, bar_index))
+                    while array.size(inversion_gaps) > 40
+                        array.shift(inversion_gaps)
                 array.remove(gaps, i)
     array.size(gaps)
 
@@ -544,10 +576,28 @@ if barstate.isconfirmed
     if bear_fvg
         f_push_gap(bear_gaps, low[2], high)
 
+// Intrabar touches use cumulative high/low; bar-close execution commits them.
+if array.size(inversion_gaps) > 0
+    for i = array.size(inversion_gaps) - 1 to 0
+        MainlandInversion gap = array.get(inversion_gaps, i)
+        bool retouched = bar_index > gap.created_bar and high >= gap.bottom and low <= gap.top
+        if na(gap.touch_bar) and retouched
+            gap.touch_bar := bar_index
+            gap.stop_time := time_close
+        if barstate.isconfirmed and (bar_index - gap.created_bar >= 12 or (not na(gap.touch_bar) and bar_index - gap.touch_bar >= 3))
+            array.remove(inversion_gaps, i)
+
 if barstate.islast
     while array.size(native_fvg_drawings) > 0
         box.delete(array.pop(native_fvg_drawings))
-    table.clear(fvg_diagnostics, 0, 0, 0, 0)
+    while array.size(inversion_drawings) > 0
+        box.delete(array.pop(inversion_drawings))
+    if show_ifvg
+        for gap in inversion_gaps
+            if f_range_allowed(gap.top, gap.bottom)
+                int right_time = na(gap.stop_time) ? time_close : gap.stop_time
+                box area = box.new(gap.left_time, gap.top, right_time, gap.bottom, xloc = xloc.bar_time, border_color = gap.zone_color, bgcolor = color.new(gap.zone_color, ifvg_fill_transparency), text = "IFVG", text_color = gap.zone_color, text_size = size.small, text_halign = text.align_right)
+                array.push(inversion_drawings, area)
     if show_fvg
         array<MainlandGap> candidates = array.new<MainlandGap>()
         array<color> borders = array.new_color()
@@ -557,24 +607,6 @@ if barstate.islast
             f_collect_live_gaps(bear_gaps, false, fvg_bear_border, candidates, borders)
         f_draw_nearest_gaps(candidates, borders, true)
         f_draw_nearest_gaps(candidates, borders, false)
-        if show_fvg_diagnostics
-            int above_count = 0
-            int below_count = 0
-            float nearest_below = na
-            for gap in candidates
-                if gap.bottom > close and f_range_allowed(gap.top, gap.bottom)
-                    above_count += 1
-                else if gap.top < close and f_range_allowed(gap.top, gap.bottom)
-                    below_count += 1
-                    nearest_below := na(nearest_below) ? gap.top : math.max(nearest_below, gap.top)
-            string diagnostic_text = "FVG pool limit / direction: " + str.tostring(fvg_candidates_per_side)
-            diagnostic_text += "\nRange chart TF: " + timeframe.period + " | Confirmed ATR: " + (na(range_radius) ? "N/A" : str.tostring(range_radius / range_atr_multiple, format.mintick))
-            diagnostic_text += "\nATR x " + str.tostring(range_atr_multiple) + (range_filter_enabled ? " ON" : " OFF") + " | Lower: " + str.tostring(range_lower, format.mintick) + " | Upper: " + str.tostring(range_upper, format.mintick)
-            diagnostic_text += "\nBull: " + str.tostring(array.size(bull_gaps)) + (show_bullish_fvg ? " ON" : " OFF") + " | Bear: " + str.tostring(array.size(bear_gaps)) + (show_bearish_fvg ? " ON" : " OFF")
-            diagnostic_text += "\nEligible in range above: " + str.tostring(above_count) + " | Below: " + str.tostring(below_count)
-            diagnostic_text += "\nSelected above: " + str.tostring(math.min(above_count, fvg_visible_per_side)) + " | Below: " + str.tostring(math.min(below_count, fvg_visible_per_side))
-            diagnostic_text += "\nNearest below: " + (na(nearest_below) ? "N/A" : str.tostring(nearest_below, format.mintick))
-            table.cell(fvg_diagnostics, 0, 0, diagnostic_text, text_color = chart.fg_color, bgcolor = color.new(chart.bg_color, 10), text_size = size.small, text_halign = text.align_left)
 
 //------------------------------------------------------------------------------
 // Draw right-side MTF candle modules only on the last bar.
