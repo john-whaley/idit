@@ -9,7 +9,7 @@ group_manage = "Management"
 show_bullish = input.bool(true, "Show bullish FVG", group = group_detection)
 show_bearish = input.bool(true, "Show bearish FVG", group = group_detection)
 threshold_percent = input.float(0.0, "Threshold %", minval = 0.0, maxval = 100.0, step = 0.1, group = group_detection)
-require_middle_close = input.bool(false, "Optional middle close confirmation", group = group_detection)
+require_middle_close = input.bool(true, "Require middle candle confirmation", group = group_detection)
 
 default_extend = input.int(500, "Default extend bars", minval = 1, maxval = 5000, group = group_manage)
 max_fvgs = input.int(250, "Maximum FVG boxes", minval = 1, maxval = 500, group = group_manage)
