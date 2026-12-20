@@ -1,0 +1,318 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+//@version=6
+indicator("EMA + Reset Numbering + Multiple Right HTF Candles", overlay = true, max_boxes_count = 300, max_lines_count = 300, max_labels_count = 500)
+
+// Left side is the native TradingView chart timeframe.
+// Right side draws one or more higher-timeframe candle modules for the same symbol.
+
+group_left_ema = "Left Chart EMA"
+group_left_number = "Left Chart Numbering"
+group_left_reset = "Numbering Reset Time"
+group_tf = "Right Side Timeframes"
+group_layout = "Layout"
+group_style = "Style"
+
+show_ema = input.bool(true, "Show EMA lines", group = group_left_ema)
+ema_len_fast = input.int(20, "EMA fast length", minval = 1, group = group_left_ema)
+ema_len_slow = input.int(220, "EMA slow length", minval = 1, group = group_left_ema)
+ema_fast_color = input.color(color.black, "EMA fast color", group = group_left_ema)
+ema_slow_color = input.color(color.blue, "EMA slow color", group = group_left_ema)
+ema_fast = ta.ema(close, ema_len_fast)
+ema_slow = ta.ema(close, ema_len_slow)
+plot(show_ema ? ema_fast : na, title = "EMA Fast", linewidth = 2, color = ema_fast_color)
+plot(show_ema ? ema_slow : na, title = "EMA Slow", linewidth = 2, color = ema_slow_color)
+
+show_numbers = input.bool(true, "Show reset numbering", group = group_left_number)
+step_bars = input.int(2, "Show every N bars", minval = 1, group = group_left_number)
+show_last = input.int(200, "Only keep last N labels, 0 = unlimited", minval = 0, group = group_left_number)
+font_size_s = input.string("小", "Number size", options = ["极小", "小", "正常", "大", "特大"], group = group_left_number)
+number_color = input.color(color.black, "Number color", group = group_left_number)
+label_size = switch font_size_s
+    "极小" => size.tiny
+    "小" => size.small
+    "正常" => size.normal
+    "大" => size.large
+    => size.huge
+
+offset_hours = input.int(8, "Local timezone offset from UTC", minval = -12, maxval = 14, group = group_left_reset)
+reset_hour = input.int(21, "Daily reset hour", minval = 0, maxval = 23, group = group_left_reset)
+reset_min = input.int(30, "Daily reset minute", minval = 0, maxval = 59, group = group_left_reset)
+
+day_ms = 24 * 60 * 60 * 1000
+off_ms = offset_hours * 60 * 60 * 1000
+local_time = time + off_ms
+local_day_start = local_time - local_time % day_ms
+today_reset_local = local_day_start + reset_hour * 60 * 60 * 1000 + reset_min * 60 * 1000
+anchor_local = local_time >= today_reset_local ? today_reset_local : today_reset_local - day_ms
+anchor_utc = anchor_local - off_ms
+is_reset = ta.change(anchor_utc) != 0
+
+var int kline_num = 0
+kline_num := is_reset ? 1 : kline_num + 1
+show_this_bar = show_numbers and kline_num % step_bars == 0
+
+var array<label> number_labels = array.new_label()
+if show_this_bar
+    number_label = label.new(bar_index, low, str.tostring(kline_num), xloc = xloc.bar_index, yloc = yloc.belowbar)
+    label.set_style(number_label, label.style_none)
+    label.set_textcolor(number_label, number_color)
+    label.set_size(number_label, label_size)
+    array.push(number_labels, number_label)
+
+safe_number_labels = 460
+keep_number_labels = show_last > 0 ? math.min(show_last, safe_number_labels) : safe_number_labels
+if array.size(number_labels) > keep_number_labels
+    label.delete(array.shift(number_labels))
+
+show_tf1 = input.bool(true, "Show 1", inline = "tf1", group = group_tf)
+htf1 = input.timeframe("5", "", inline = "tf1", group = group_tf)
+show_tf2 = input.bool(false, "Show 2", inline = "tf2", group = group_tf)
+htf2 = input.timeframe("15", "", inline = "tf2", group = group_tf)
+show_tf3 = input.bool(false, "Show 3", inline = "tf3", group = group_tf)
+htf3 = input.timeframe("60", "", inline = "tf3", group = group_tf)
+show_tf4 = input.bool(false, "Show 4", inline = "tf4", group = group_tf)
+htf4 = input.timeframe("240", "", inline = "tf4", group = group_tf)
+show_auto_note = input.bool(true, "Show timeframe labels", group = group_tf)
+
+candles_to_show = input.int(8, "Candles per module", minval = 1, maxval = 20, group = group_layout)
+right_offset = input.int(10, "Distance from current candles", minval = 1, maxval = 200, group = group_layout)
+module_gap = input.int(10, "Distance between right modules", minval = 1, maxval = 80, group = group_layout)
+candle_width = input.int(2, "HTF candle width", minval = 1, maxval = 8, group = group_layout)
+candle_gap = input.int(2, "Gap between HTF candles", minval = 0, maxval = 10, group = group_layout)
+show_divider = input.bool(true, "Show divider", group = group_layout)
+show_background = input.bool(false, "Shade HTF areas", group = group_layout)
+
+bull_body = input.color(color.new(#ef5350, 0), "Bull body", group = group_style)
+bull_border = input.color(color.new(#c62828, 0), "Bull border", group = group_style)
+bear_body = input.color(color.new(#26a69a, 0), "Bear body", group = group_style)
+bear_border = input.color(color.new(#00897b, 0), "Bear border", group = group_style)
+wick_color = input.color(color.new(#666666, 0), "Wicks", group = group_style)
+divider_color = input.color(color.new(#999999, 35), "Divider", group = group_style)
+label_color = input.color(color.new(#222222, 0), "Labels", group = group_style)
+background_color = input.color(color.new(#9aa0aa, 88), "HTF area shade", group = group_style)
+
+var array<float> hist_o1 = array.new_float()
+var array<float> hist_h1 = array.new_float()
+var array<float> hist_l1 = array.new_float()
+var array<float> hist_c1 = array.new_float()
+var array<float> hist_o2 = array.new_float()
+var array<float> hist_h2 = array.new_float()
+var array<float> hist_l2 = array.new_float()
+var array<float> hist_c2 = array.new_float()
+var array<float> hist_o3 = array.new_float()
+var array<float> hist_h3 = array.new_float()
+var array<float> hist_l3 = array.new_float()
+var array<float> hist_c3 = array.new_float()
+var array<float> hist_o4 = array.new_float()
+var array<float> hist_h4 = array.new_float()
+var array<float> hist_l4 = array.new_float()
+var array<float> hist_c4 = array.new_float()
+
+var float live_o1 = na
+var float live_h1 = na
+var float live_l1 = na
+var float live_c1 = na
+var float live_o2 = na
+var float live_h2 = na
+var float live_l2 = na
+var float live_c2 = na
+var float live_o3 = na
+var float live_h3 = na
+var float live_l3 = na
+var float live_c3 = na
+var float live_o4 = na
+var float live_h4 = na
+var float live_l4 = na
+var float live_c4 = na
+
+var array<box> draw_boxes = array.new_box()
+var array<line> draw_lines = array.new_line()
+var array<label> draw_labels = array.new_label()
+
+f_clear_drawings() =>
+    if array.size(draw_boxes) > 0
+        for i = array.size(draw_boxes) - 1 to 0
+            box.delete(array.get(draw_boxes, i))
+        array.clear(draw_boxes)
+    if array.size(draw_lines) > 0
+        for i = array.size(draw_lines) - 1 to 0
+            line.delete(array.get(draw_lines, i))
+        array.clear(draw_lines)
+    if array.size(draw_labels) > 0
+        for i = array.size(draw_labels) - 1 to 0
+            label.delete(array.get(draw_labels, i))
+        array.clear(draw_labels)
+
+f_tf_name(string tf) =>
+    int seconds = timeframe.in_seconds(tf)
+    string out = tf
+    if seconds < 60
+        out := str.tostring(seconds) + "s"
+    else if seconds < 3600
+        out := str.tostring(seconds / 60) + "m"
+    else if seconds < 86400
+        out := str.tostring(seconds / 3600) + "H"
+    else if seconds == 86400
+        out := "1D"
+    else if seconds == 604800
+        out := "1W"
+    out
+
+f_push_completed(array<float> os, array<float> hs, array<float> ls, array<float> cs, float o, float h, float l, float c) =>
+    array.unshift(os, o)
+    array.unshift(hs, h)
+    array.unshift(ls, l)
+    array.unshift(cs, c)
+    while array.size(os) > candles_to_show - 1
+        array.pop(os)
+        array.pop(hs)
+        array.pop(ls)
+        array.pop(cs)
+
+f_update_set(bool enabled, string tf, array<float> os, array<float> hs, array<float> ls, array<float> cs, float live_o, float live_h, float live_l, float live_c) =>
+    bool valid = enabled and timeframe.in_seconds(tf) > timeframe.in_seconds(timeframe.period)
+    bool new_htf_bar = valid and ta.change(time(tf)) != 0
+    float out_o = live_o
+    float out_h = live_h
+    float out_l = live_l
+    float out_c = live_c
+
+    if not valid
+        out_o := na
+        out_h := na
+        out_l := na
+        out_c := na
+        array.clear(os)
+        array.clear(hs)
+        array.clear(ls)
+        array.clear(cs)
+    else if na(out_o)
+        out_o := open
+        out_h := high
+        out_l := low
+        out_c := close
+    else if new_htf_bar
+        f_push_completed(os, hs, ls, cs, out_o, out_h, out_l, out_c)
+        out_o := open
+        out_h := high
+        out_l := low
+        out_c := close
+    else
+        out_h := math.max(out_h, high)
+        out_l := math.min(out_l, low)
+        out_c := close
+
+    [out_o, out_h, out_l, out_c, valid]
+
+f_draw_module(string tf, int first_x, array<float> os, array<float> hs, array<float> ls, array<float> cs, float live_o, float live_h, float live_l, float live_c) =>
+    int next_x = first_x
+    bool can_draw = not na(live_o)
+
+    if can_draw
+        int total = math.min(candles_to_show, array.size(os) + 1)
+        int step = candle_width + candle_gap
+        int half_left = candle_width <= 1 ? 0 : int(math.floor(candle_width / 2.0))
+        int half_right = candle_width <= 1 ? 0 : int(math.ceil(candle_width / 2.0))
+        int last_mid_x = first_x + (total - 1) * step
+        int last_x = last_mid_x + half_right
+
+        float panel_high = live_h
+        float panel_low = live_l
+        if array.size(os) > 0
+            for i = 0 to math.min(array.size(os), candles_to_show - 1) - 1
+                panel_high := math.max(panel_high, array.get(hs, i))
+                panel_low := math.min(panel_low, array.get(ls, i))
+
+        float pad = math.max((panel_high - panel_low) * 0.08, syminfo.mintick * 10)
+        float top = panel_high + pad
+        float bottom = panel_low - pad
+
+        if show_background
+            box area = box.new(first_x - step, top, last_x + step, bottom, xloc = xloc.bar_index, border_color = color.new(background_color, 100), bgcolor = background_color)
+            array.push(draw_boxes, area)
+
+        if show_auto_note
+            label tf_label = label.new(first_x, top, "HTF: " + f_tf_name(tf), xloc = xloc.bar_index, style = label.style_label_down, color = color.new(color.white, 100), textcolor = label_color, size = size.small)
+            array.push(draw_labels, tf_label)
+
+        for i = 0 to total - 1
+            float o = i == 0 ? live_o : array.get(os, i - 1)
+            float h = i == 0 ? live_h : array.get(hs, i - 1)
+            float l = i == 0 ? live_l : array.get(ls, i - 1)
+            float c = i == 0 ? live_c : array.get(cs, i - 1)
+
+            int x_mid = first_x + (total - 1 - i) * step
+            int x_left = x_mid - half_left
+            int x_right = x_mid + half_right
+
+            bool bull = c >= o
+            float body_top = math.max(o, c)
+            float body_bottom = math.min(o, c)
+            if body_top == body_bottom
+                body_top += syminfo.mintick
+                body_bottom -= syminfo.mintick
+
+            line wick = line.new(x_mid, h, x_mid, l, xloc = xloc.bar_index, color = wick_color, width = 1)
+            array.push(draw_lines, wick)
+            if candle_width <= 1
+                line body_line = line.new(x_mid, body_top, x_mid, body_bottom, xloc = xloc.bar_index, color = bull ? bull_body : bear_body, width = 3)
+                array.push(draw_lines, body_line)
+            else
+                box body = box.new(x_left, body_top, x_right, body_bottom, xloc = xloc.bar_index, border_color = bull ? bull_border : bear_border, bgcolor = bull ? bull_body : bear_body)
+                array.push(draw_boxes, body)
+
+        next_x := last_x + module_gap
+
+    next_x
+
+[next_o1, next_h1, next_l1, next_c1, valid1] = f_update_set(show_tf1, htf1, hist_o1, hist_h1, hist_l1, hist_c1, live_o1, live_h1, live_l1, live_c1)
+[next_o2, next_h2, next_l2, next_c2, valid2] = f_update_set(show_tf2, htf2, hist_o2, hist_h2, hist_l2, hist_c2, live_o2, live_h2, live_l2, live_c2)
+[next_o3, next_h3, next_l3, next_c3, valid3] = f_update_set(show_tf3, htf3, hist_o3, hist_h3, hist_l3, hist_c3, live_o3, live_h3, live_l3, live_c3)
+[next_o4, next_h4, next_l4, next_c4, valid4] = f_update_set(show_tf4, htf4, hist_o4, hist_h4, hist_l4, hist_c4, live_o4, live_h4, live_l4, live_c4)
+
+live_o1 := next_o1
+live_h1 := next_h1
+live_l1 := next_l1
+live_c1 := next_c1
+live_o2 := next_o2
+live_h2 := next_h2
+live_l2 := next_l2
+live_c2 := next_c2
+live_o3 := next_o3
+live_h3 := next_h3
+live_l3 := next_l3
+live_c3 := next_c3
+live_o4 := next_o4
+live_h4 := next_h4
+live_l4 := next_l4
+live_c4 := next_c4
+
+if barstate.islast
+    f_clear_drawings()
+
+    bool any_enabled = show_tf1 or show_tf2 or show_tf3 or show_tf4
+    bool any_valid = valid1 or valid2 or valid3 or valid4
+    int cursor_x = bar_index + right_offset
+
+    if show_divider and any_valid
+        float divider_top = high + math.max(ta.atr(14), syminfo.mintick * 20)
+        float divider_bottom = low - math.max(ta.atr(14), syminfo.mintick * 20)
+        line divider = line.new(bar_index + math.max(1, right_offset / 2), divider_top, bar_index + math.max(1, right_offset / 2), divider_bottom, xloc = xloc.bar_index, extend = extend.both, color = divider_color, style = line.style_dotted, width = 1)
+        array.push(draw_lines, divider)
+
+    if show_auto_note and any_valid
+        label chart_label = label.new(bar_index, high, "Chart: " + f_tf_name(timeframe.period), xloc = xloc.bar_index, style = label.style_label_down, color = color.new(color.white, 100), textcolor = label_color, size = size.small)
+        array.push(draw_labels, chart_label)
+
+    if valid1
+        cursor_x := f_draw_module(htf1, cursor_x, hist_o1, hist_h1, hist_l1, hist_c1, live_o1, live_h1, live_l1, live_c1)
+    if valid2
+        cursor_x := f_draw_module(htf2, cursor_x, hist_o2, hist_h2, hist_l2, hist_c2, live_o2, live_h2, live_l2, live_c2)
+    if valid3
+        cursor_x := f_draw_module(htf3, cursor_x, hist_o3, hist_h3, hist_l3, hist_c3, live_o3, live_h3, live_l3, live_c3)
+    if valid4
+        cursor_x := f_draw_module(htf4, cursor_x, hist_o4, hist_h4, hist_l4, hist_c4, live_o4, live_h4, live_l4, live_c4)
+
+    if any_enabled and not any_valid
+        label warning = label.new(bar_index, high, "Right timeframes must be higher than chart timeframe", xloc = xloc.bar_index, style = label.style_label_down, color = color.new(color.red, 85), textcolor = color.red, size = size.small)
+        array.push(draw_labels, warning)

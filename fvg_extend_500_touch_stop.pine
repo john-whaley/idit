@@ -1,0 +1,95 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+//@version=6
+indicator("FVG Extend 500 Touch Stop", overlay = true, max_boxes_count = 500, max_labels_count = 200)
+
+group_detection = "Detection"
+group_style = "Style"
+group_manage = "Management"
+
+show_bullish = input.bool(true, "Show bullish FVG", group = group_detection)
+show_bearish = input.bool(true, "Show bearish FVG", group = group_detection)
+threshold_percent = input.float(0.0, "Threshold %", minval = 0.0, maxval = 100.0, step = 0.1, group = group_detection)
+require_middle_close = input.bool(false, "Optional middle close confirmation", group = group_detection)
+
+default_extend = input.int(500, "Default extend bars", minval = 1, maxval = 5000, group = group_manage)
+max_fvgs = input.int(250, "Maximum FVG boxes", minval = 1, maxval = 500, group = group_manage)
+stop_on_touch = input.bool(true, "Stop at first retouch", group = group_manage)
+retouch_extra_bars = input.int(0, "Extra bars after retouch", minval = 0, maxval = 5000, group = group_manage)
+touch_mode = input.string("Wick Touch", "Retouch mode", options = ["Wick Touch", "Close Through"], group = group_manage)
+show_stopped_border = input.bool(true, "Mark stopped FVG border", group = group_manage)
+
+bull_color = input.color(color.new(#089981, 72), "Bullish FVG", group = group_style)
+bull_border = input.color(color.new(#089981, 35), "Bullish border", group = group_style)
+bear_color = input.color(color.new(#f23645, 72), "Bearish FVG", group = group_style)
+bear_border = input.color(color.new(#f23645, 35), "Bearish border", group = group_style)
+stopped_border = input.color(color.new(color.gray, 20), "Stopped border", group = group_style)
+
+var array<box> fvg_boxes = array.new_box()
+var array<float> fvg_tops = array.new_float()
+var array<float> fvg_bottoms = array.new_float()
+var array<bool> fvg_bulls = array.new_bool()
+var array<int> fvg_created = array.new_int()
+var array<bool> fvg_stopped = array.new_bool()
+
+f_trim_oldest() =>
+    while array.size(fvg_boxes) > max_fvgs
+        box.delete(array.shift(fvg_boxes))
+        array.shift(fvg_tops)
+        array.shift(fvg_bottoms)
+        array.shift(fvg_bulls)
+        array.shift(fvg_created)
+        array.shift(fvg_stopped)
+
+f_add_fvg(bool is_bull, float top, float bottom) =>
+    color bg = is_bull ? bull_color : bear_color
+    color border = is_bull ? bull_border : bear_border
+    box b = box.new(bar_index - 2, top, bar_index + default_extend, bottom, xloc = xloc.bar_index, bgcolor = bg, border_color = border)
+    array.push(fvg_boxes, b)
+    array.push(fvg_tops, top)
+    array.push(fvg_bottoms, bottom)
+    array.push(fvg_bulls, is_bull)
+    array.push(fvg_created, bar_index)
+    array.push(fvg_stopped, false)
+    f_trim_oldest()
+
+f_retouch(bool is_bull, float top, float bottom) =>
+    bool touched = false
+    if touch_mode == "Wick Touch"
+        touched := is_bull ? low <= top : high >= bottom
+    else
+        touched := is_bull ? close <= top : close >= bottom
+    touched
+
+float threshold = threshold_percent / 100.0
+bool bull_middle_ok = not require_middle_close or close[1] > high[2]
+bool bear_middle_ok = not require_middle_close or close[1] < low[2]
+
+bool bull_fvg = show_bullish and bar_index >= 2 and low > high[2] and bull_middle_ok and ((low - high[2]) / high[2]) >= threshold
+bool bear_fvg = show_bearish and bar_index >= 2 and high < low[2] and bear_middle_ok and ((low[2] - high) / high) >= threshold
+
+if bull_fvg
+    f_add_fvg(true, low, high[2])
+
+if bear_fvg
+    f_add_fvg(false, low[2], high)
+
+if stop_on_touch and array.size(fvg_boxes) > 0
+    for i = array.size(fvg_boxes) - 1 to 0
+        bool stopped = array.get(fvg_stopped, i)
+        int created_bar = array.get(fvg_created, i)
+
+        if not stopped and bar_index > created_bar
+            box b = array.get(fvg_boxes, i)
+            float top = array.get(fvg_tops, i)
+            float bottom = array.get(fvg_bottoms, i)
+            bool is_bull = array.get(fvg_bulls, i)
+
+            if f_retouch(is_bull, top, bottom)
+                int stop_x = math.max(created_bar, bar_index - 1 + retouch_extra_bars)
+                box.set_right(b, stop_x)
+                if show_stopped_border
+                    box.set_border_color(b, stopped_border)
+                array.set(fvg_stopped, i, true)
+
+alertcondition(bull_fvg, "Bullish FVG", "Bullish FVG detected")
+alertcondition(bear_fvg, "Bearish FVG", "Bearish FVG detected")
