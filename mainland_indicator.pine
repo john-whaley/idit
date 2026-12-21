@@ -524,7 +524,8 @@ f_update_gap_queue(array<MainlandGap> gaps, bool bullish) =>
             bool is_nearest = not na(inversion_source) and gap.left_time == inversion_source.left_time
             if f_update_gap(gap, bullish, high, low, close)
                 if show_ifvg and is_nearest and closed_beyond
-                    array.push(inversion_gaps, MainlandInversion.new(gap.left_time, gap.top, gap.bottom, bullish ? fvg_bull_border : fvg_bear_border, bar_index))
+                    // An inversion starts at its conversion candle, not the old FVG.
+                    array.push(inversion_gaps, MainlandInversion.new(time, gap.top, gap.bottom, bullish ? fvg_bull_border : fvg_bear_border, bar_index))
                     while array.size(inversion_gaps) > 40
                         array.shift(inversion_gaps)
                 array.remove(gaps, i)
@@ -594,9 +595,11 @@ if barstate.islast
         box.delete(array.pop(inversion_drawings))
     if show_ifvg
         for gap in inversion_gaps
-            if f_range_allowed(gap.top, gap.bottom)
-                int right_time = na(gap.stop_time) ? time_close : gap.stop_time
-                box area = box.new(gap.left_time, gap.top, right_time, gap.bottom, xloc = xloc.bar_time, border_color = gap.zone_color, bgcolor = color.new(gap.zone_color, ifvg_fill_transparency), text = "IFVG", text_color = gap.zone_color, text_size = size.small, text_halign = text.align_right)
+            bool age_valid = bar_index - gap.created_bar < 12
+            if age_valid and f_range_allowed(gap.top, gap.bottom)
+                int right_bar = math.min(na(gap.touch_bar) ? bar_index + 1 : gap.touch_bar + 1, gap.created_bar + 12)
+                string ifvg_text = "IFVG " + f_tf_name(timeframe.period) + " " + str.tostring(bar_index - gap.created_bar + 1) + "/12"
+                box area = box.new(gap.created_bar, gap.top, right_bar, gap.bottom, xloc = xloc.bar_index, border_color = gap.zone_color, bgcolor = color.new(gap.zone_color, ifvg_fill_transparency), text = ifvg_text, text_color = gap.zone_color, text_size = size.small, text_halign = text.align_right)
                 array.push(inversion_drawings, area)
     if show_fvg
         array<MainlandGap> candidates = array.new<MainlandGap>()

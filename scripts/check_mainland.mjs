@@ -202,12 +202,47 @@ test('IFVG first subsequent touch freezes its endpoint and expires three closed 
   assert(!expired(14, false, 11));
   assert(expired(14, true, 11));
   assert.match(source, /if na\(gap\.touch_bar\) and retouched\r?\n            gap\.touch_bar := bar_index\r?\n            gap\.stop_time := time_close/);
-  assert.match(source, /na\(gap\.stop_time\) \? time_close : gap\.stop_time/);
+  assert.match(source, /na\(gap\.touch_bar\) \? bar_index \+ 1 : gap\.touch_bar \+ 1/);
   assert.match(source, /array\.push\(inversion_drawings, area\)/);
-  assert.match(source, /bgcolor = color\.new\(gap\.zone_color, ifvg_fill_transparency\), text = "IFVG"/);
+  assert.match(source, /bgcolor = color\.new\(gap\.zone_color, ifvg_fill_transparency\), text = ifvg_text/);
   const draw = source.match(/if show_ifvg\r?\n        for gap in inversion_gaps([\s\S]*?)\r?\n    if show_fvg/)[1];
   assert.match(draw, /f_range_allowed\(gap\.top, gap\.bottom\)/);
   assert(!/fvg_visible_per_side/.test(draw));
+});
+
+test('IFVG drawing starts at conversion and cannot span back to the original FVG', () => {
+  const creation = source.match(/MainlandInversion\.new\(([^\r\n]+)/)[1];
+  assert(creation.startsWith('time, gap.top, gap.bottom,'));
+  assert(!creation.includes('gap.left_time'));
+  assert.match(source, /bool age_valid = bar_index - gap\.created_bar < 12/);
+  assert.match(source, /if age_valid and f_range_allowed\(gap\.top, gap\.bottom\)/);
+  assert.match(source, /box\.new\(gap\.created_bar, gap\.top, right_bar, gap\.bottom, xloc = xloc\.bar_index/);
+  assert.match(source, /gap\.created_bar \+ 12\)/);
+  assert.match(source, /"IFVG " \+ f_tf_name\(timeframe\.period\)/);
+  const rightFormula = source.match(/int right_bar = ([^\r\n]+)/)[1];
+  for (let age = 0; age < 50; age++) {
+    for (const touch_bar of [null, 201, 210]) {
+      const right = expression(rightFormula, { gap: { created_bar: 200, touch_bar }, bar_index: 200 + age,
+        math: Math, na: value => value == null });
+      assert(right - 200 <= 12);
+      if (touch_bar != null) assert(right <= touch_bar + 1);
+    }
+  }
+  const valid = source.match(/bool age_valid = ([^\r\n]+)/)[1];
+  for (const durationMinutes of [1, 5, 15, 60, 240]) {
+    const created_bar = 200;
+    const createdTime = 1000000;
+    const originalFvgTime = createdTime - durationMinutes * 60000 * 500;
+    for (let age = 0; age < 15; age++) {
+      const visible = expression(valid, { bar_index: created_bar + age, gap: { created_bar } });
+      assert.equal(visible, age < 12);
+      if (visible) {
+        const rightTime = createdTime + (age + 1) * durationMinutes * 60000;
+        assert(rightTime - createdTime <= 12 * durationMinutes * 60000);
+        assert(createdTime > originalFvgTime);
+      }
+    }
+  }
 });
 
 test('EMA220 defaults hidden and previous-week levels default enabled', () => {
